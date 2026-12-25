@@ -27,8 +27,8 @@ local wheelsWarningTimeout = 0
 local crashCooldown = 0
 local lightsWarningTimeout = 0
 
--- Для панели: последнее считанное значение маски света
-local lightsDebugCode = nil
+-- Для панели: строка диагностики по полям света
+local lightsDiag = ""
 
 -- Таблица отслеживания обгона для автомобилей
 local trafficStates = {}
@@ -50,11 +50,16 @@ end
 return nil
 end
 
--- Состояние фар. В CSP lightsOn — битовая маска:
--- 1 = ближний свет, 2 = дальний, 4 = поворотники, 8/16/32 = дополнительный свет.
--- Фары считаются включёнными ТОЛЬКО по битам ближнего и дальнего света,
--- поэтому DRL и прочий «доп.» свет не выдают ложное «вкл».
--- Возвращает: 1 = вкл, 0 = выкл, nil = определить не удалось; второй ответ — исходное число.
+-- Возможные имена поля света в разных версиях CSP
+local lightFieldNames = {
+"lightsOn", "lightsActive", "headlightsOn", "headlightsActive",
+"headlightsState", "lightsState", "lights", "headlights",
+"extLightsOn", "lightLevel"
+}
+
+-- Состояние фар: 1 = вкл, 0 = выкл, nil = определить не удалось.
+-- Если нашлась битовая маска света — фары считаются включёнными
+-- только по битам ближнего (1) и дальнего (2) света.
 local function detectHeadlights(car)
 local mask = readField(car, "lightsOn")
 if mask ~= nil then
@@ -69,6 +74,19 @@ local on = readField(car, "headlightsOn")
 if on ~= nil then return on, nil end
 
 return nil, nil
+end
+
+-- Диагностика: собирает строку со значениями всех полей света, которые удалось прочитать
+local function buildLightsDiag(car)
+local parts = {}
+for i = 1, #lightFieldNames do
+  local v = readField(car, lightFieldNames[i])
+  if v ~= nil then
+    parts[#parts + 1] = lightFieldNames[i] .. "=" .. tostring(v)
+  end
+end
+if #parts == 0 then return "полей света не найдено" end
+return table.concat(parts, "; ")
 end
 
 function script.update(dt)
@@ -130,8 +148,8 @@ end
 local speedKmh = player.speedKmh
 
 -- Состояние фар игрока: 1 = вкл, 0 = выкл, nil = нет данных
-local lightsState, lightsCode = detectHeadlights(player)
-lightsDebugCode = lightsCode
+local lightsState = detectHeadlights(player)
+lightsDiag = buildLightsDiag(player)
 
 -- Логика обгона и опасного сближения: скорость выше порога И включённые фары
 if speedKmh >= requiredSpeed then
@@ -258,7 +276,8 @@ local speedVal = 0
 local lightsState = nil
 if pCar then
   speedVal = pCar.speedKmh
-  lightsState = select(1, detectHeadlights(pCar))
+  lightsState = detectHeadlights(pCar)
+  lightsDiag = buildLightsDiag(pCar)
 end
 
 local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
@@ -284,9 +303,6 @@ if lightsState == 1 then
 elseif lightsState == 0 then
   lightsText = "Фары: выкл"
   lightsColor = colorRed
-end
-if lightsDebugCode ~= nil then
-  lightsText = lightsText .. " (код " .. lightsDebugCode .. ")"
 end
 
 local function speedMeter(ref)
@@ -353,7 +369,9 @@ ui.popFont()
 ui.pushFont(ui.Font.Main)
 ui.setCursor(vec2(10, panelHeight - 170))
 ui.textColored(lightsText, lightsColor)
-ui.setCursor(vec2(10, panelHeight - 140))
+ui.setCursor(vec2(10, panelHeight - 150))
+ui.textColored("Диагностика: " .. lightsDiag, colorOrange)
+ui.setCursor(vec2(10, panelHeight - 120))
 ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
 ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
 speedMeter(ui.getCursor() + vec2(-5, 4))
@@ -362,3 +380,4 @@ ui.popFont()
 
 ui.endTransparentWindow()
 end
+
