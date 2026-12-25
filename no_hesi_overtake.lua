@@ -27,9 +27,6 @@ local wheelsWarningTimeout = 0
 local crashCooldown = 0
 local lightsWarningTimeout = 0
 
--- Для панели: строка диагностики по полям света
-local lightsDiag = ""
-
 -- Таблица отслеживания обгона для автомобилей
 local trafficStates = {}
 
@@ -52,7 +49,7 @@ end
 
 -- Состояние фар: 1 = вкл, 0 = выкл, nil = определить не удалось.
 -- ГЛАВНОЕ ПОЛЕ В ЭТОЙ СБОРКЕ CSP: headlightsActive (0 = выкл, 1 = вкл) —
--- проверено по диагностике на скриншотах игрока.
+-- проверено на практике на сервере игрока.
 -- Запасные варианты: lightsOn (битовая маска, фары — биты 1 и 2), lightsActive, headlightsOn.
 local function detectHeadlights(car)
 local act = readField(car, "headlightsActive")
@@ -71,24 +68,6 @@ local on = readField(car, "headlightsOn")
 if on ~= nil then return on end
 
 return nil
-end
-
--- Диагностика: собирает строку со значениями всех полей света, которые удалось прочитать
-local function buildLightsDiag(car)
-local names = {
-  "headlightsActive", "lightsOn", "lightsActive", "headlightsOn",
-  "headlightsState", "lightsState", "lights", "headlights",
-  "extLightsOn", "lightLevel"
-}
-local parts = {}
-for i = 1, #names do
-  local v = readField(car, names[i])
-  if v ~= nil then
-    parts[#parts + 1] = names[i] .. "=" .. tostring(v)
-  end
-end
-if #parts == 0 then return "полей света не найдено" end
-return table.concat(parts, "; ")
 end
 
 function script.update(dt)
@@ -151,7 +130,6 @@ local speedKmh = player.speedKmh
 
 -- Состояние фар игрока: 1 = вкл, 0 = выкл, nil = нет данных
 local lightsState = detectHeadlights(player)
-lightsDiag = buildLightsDiag(player)
 
 -- Логика обгона и опасного сближения: скорость выше порога И включённые фары
 if speedKmh >= requiredSpeed then
@@ -279,7 +257,6 @@ local lightsState = nil
 if pCar then
   speedVal = pCar.speedKmh
   lightsState = detectHeadlights(pCar)
-  lightsDiag = buildLightsDiag(pCar)
 end
 
 local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
@@ -289,7 +266,6 @@ speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, ui
 local colorDark = rgbm(0.4, 0.4, 0.4, 1)
 local colorGrey = rgbm(0.7, 0.7, 0.7, 1)
 local colorBlue = rgbm(0.3, 0.55, 1, 1)
-local colorOrange = rgbm(1, 0.5, 0.1, 1)
 local colorGreen = rgbm(0.2, 0.9, 0.3, 1)
 local colorRed = rgbm(1, 0.3, 0.3, 1)
 -- Зелёная шкала на нужной скорости, красная ниже порога
@@ -298,7 +274,7 @@ local colorCombo = rgbm.new(hsv(comboColor, math.saturate(comboMeter / 10), 1):r
 
 -- Текст индикатора фар: 1 = вкл (зелёный), 0 = выкл (красный), nil = нет данных (оранжевый)
 local lightsText = "Фары: нет данных"
-local lightsColor = colorOrange
+local lightsColor = rgbm(1, 0.5, 0.1, 1)
 if lightsState == 1 then
   lightsText = "Фары: вкл"
   lightsColor = colorGreen
@@ -367,12 +343,10 @@ for i = 1, glitterCount do
 end
 ui.popFont()
 
--- Блок фар и плашка скорости: сразу под сообщениями, в нижней части панели без пустого промежутка
+-- Блок фар и плашка скорости: компактно в нижней части панели
 ui.pushFont(ui.Font.Main)
-ui.setCursor(vec2(10, panelHeight - 140))
-ui.textColored(lightsText, lightsColor)
 ui.setCursor(vec2(10, panelHeight - 120))
-ui.textColored("Диагностика: " .. lightsDiag, colorOrange)
+ui.textColored(lightsText, lightsColor)
 ui.setCursor(vec2(10, panelHeight - 90))
 ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
 ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
