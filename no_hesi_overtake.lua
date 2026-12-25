@@ -50,39 +50,41 @@ end
 return nil
 end
 
--- Возможные имена поля света в разных версиях CSP
-local lightFieldNames = {
-"lightsOn", "lightsActive", "headlightsOn", "headlightsActive",
-"headlightsState", "lightsState", "lights", "headlights",
-"extLightsOn", "lightLevel"
-}
-
 -- Состояние фар: 1 = вкл, 0 = выкл, nil = определить не удалось.
--- Если нашлась битовая маска света — фары считаются включёнными
--- только по битам ближнего (1) и дальнего (2) света.
+-- ГЛАВНОЕ ПОЛЕ В ЭТОЙ СБОРКЕ CSP: headlightsActive (0 = выкл, 1 = вкл) —
+-- проверено по диагностике на скриншотах игрока.
+-- Запасные варианты: lightsOn (битовая маска, фары — биты 1 и 2), lightsActive, headlightsOn.
 local function detectHeadlights(car)
+local act = readField(car, "headlightsActive")
+if act ~= nil then return act end
+
 local mask = readField(car, "lightsOn")
 if mask ~= nil then
-  if mask % 4 >= 1 then return 1, mask end
-  return 0, mask
+  if mask % 4 >= 1 then return 1 end
+  return 0
 end
 
-local act = readField(car, "lightsActive")
-if act ~= nil then return act, nil end
+local act2 = readField(car, "lightsActive")
+if act2 ~= nil then return act2 end
 
 local on = readField(car, "headlightsOn")
-if on ~= nil then return on, nil end
+if on ~= nil then return on end
 
-return nil, nil
+return nil
 end
 
 -- Диагностика: собирает строку со значениями всех полей света, которые удалось прочитать
 local function buildLightsDiag(car)
+local names = {
+  "headlightsActive", "lightsOn", "lightsActive", "headlightsOn",
+  "headlightsState", "lightsState", "lights", "headlights",
+  "extLightsOn", "lightLevel"
+}
 local parts = {}
-for i = 1, #lightFieldNames do
-  local v = readField(car, lightFieldNames[i])
+for i = 1, #names do
+  local v = readField(car, names[i])
   if v ~= nil then
-    parts[#parts + 1] = lightFieldNames[i] .. "=" .. tostring(v)
+    parts[#parts + 1] = names[i] .. "=" .. tostring(v)
   end
 end
 if #parts == 0 then return "полей света не найдено" end
@@ -318,7 +320,7 @@ end
 
 -- Панель прижимается к выбранной стороне экрана независимо от разрешения
 local panelWidth = 260
-local panelHeight = 460
+local panelHeight = 340
 local origin
 if uiSide == "left" then
   origin = vec2(uiOffsetX, uiOffsetY)
@@ -365,13 +367,13 @@ for i = 1, glitterCount do
 end
 ui.popFont()
 
--- Блок фар и плашка скорости: внизу панели, но подняты выше самого края
+-- Блок фар и плашка скорости: сразу под сообщениями, в нижней части панели без пустого промежутка
 ui.pushFont(ui.Font.Main)
-ui.setCursor(vec2(10, panelHeight - 170))
+ui.setCursor(vec2(10, panelHeight - 140))
 ui.textColored(lightsText, lightsColor)
-ui.setCursor(vec2(10, panelHeight - 150))
-ui.textColored("Диагностика: " .. lightsDiag, colorOrange)
 ui.setCursor(vec2(10, panelHeight - 120))
+ui.textColored("Диагностика: " .. lightsDiag, colorOrange)
+ui.setCursor(vec2(10, panelHeight - 90))
 ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
 ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
 speedMeter(ui.getCursor() + vec2(-5, 4))
@@ -380,4 +382,3 @@ ui.popFont()
 
 ui.endTransparentWindow()
 end
-
