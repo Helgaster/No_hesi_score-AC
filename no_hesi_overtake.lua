@@ -1,13 +1,17 @@
--- Скрипт для обгона и резкого старта в стиле No-Hesi (исправлено для многопользовательской игры / AssettoServer)
--- Зарабатывайте очки и создавайте комбо, совершая близкие обгоны и скоростные перестроения в потоке.
+-- NDC Soccer — скрипт для обгона и резкого старта в стиле No-Hesi (многопользовательская игра / AssettoServer)
+-- Очки и комбо за близкие обгоны: скорость выше 80 км/ч и включённые фары.
 
 -- Конфигурация события:
-local requiredSpeed = 80 -- Минимальная скорость в км/ч для начисления очков
+local requiredSpeed = 80        -- Минимальная скорость в км/ч для начисления очков
+local requireHeadlights = true  -- Очки начисляются только с включёнными фарами
 
 -- Положение панели: сторона экрана и отступы (можно менять)
 local uiSide = "left"   -- "left" или "right"
 local uiOffsetX = 20
 local uiOffsetY = 100
+
+-- Название плагина (отображается на панели постоянно)
+local pluginName = "NDC Soccer"
 
 -- Состояние события:
 local timePassed = 0
@@ -21,6 +25,7 @@ local lastScore = 0
 local dangerouslySlowTimer = 0
 local wheelsWarningTimeout = 0
 local crashCooldown = 0
+local lightsWarningTimeout = 0
 
 -- Таблица отслеживания обгона для автомобилей
 local trafficStates = {}
@@ -32,9 +37,18 @@ if ok and result ~= nil then return result end
 return 0
 end
 
+-- Проверка фар с запасным вариантом для разных версий CSP
+local function headlightsOn(car)
+local ok, v = pcall(function() return car.lightsOn end)
+if ok and v ~= nil then return v and true or false end
+local ok2, v2 = pcall(function() return car.headlightsOn end)
+if ok2 and v2 ~= nil then return v2 and true or false end
+return true -- не удалось определить — не блокируем очки
+end
+
 function script.update(dt)
 if timePassed == 0 then
-  addMessage("Let's go!", 0)
+  addMessage("Поехали!", 0)
 end
 
 local sim = ac.getSimState()
@@ -58,6 +72,9 @@ end
 if crashCooldown > 0 then
   crashCooldown = crashCooldown - dt
 end
+if lightsWarningTimeout > 0 then
+  lightsWarningTimeout = lightsWarningTimeout - dt
+end
 
 -- Столкновение: в CSP collidedWith равен -1, когда столкновения НЕТ.
 -- Проверяем только настоящие столкновения, с защитой от повторов в течение 3 секунд.
@@ -67,7 +84,7 @@ if crashCooldown <= 0 and player.collidedWith ~= -1 and player.speedKmh > 5 then
     lastScore = math.floor(totalScore)
     if lastScore > highestScore then
       highestScore = lastScore
-      ac.sendChatMessage("Crashed! Потерян личный рекорд в " .. highestScore .. " очков.")
+      ac.sendChatMessage("Авария! Потерян личный рекорд в " .. highestScore .. " очков.")
     end
   end
   addMessage("Сбой!", -1)
@@ -81,43 +98,51 @@ end
 if wheelsWarningTimeout > 0 then
   wheelsWarningTimeout = wheelsWarningTimeout - dt
 elseif player.wheelsOutside > 0 then
-  addMessage("Car is outside", -1)
+  addMessage("Машина за пределами трассы", -1)
   wheelsWarningTimeout = 60
 end
 
 local speedKmh = player.speedKmh
 
--- Логика обгона и опасного сближения
+-- Логика обгона и опасного сближения: скорость выше порога И включённые фары
 if speedKmh >= requiredSpeed then
   dangerouslySlowTimer = 0
 
-  for i = 1, sim.carsCount - 1 do
-    if i ~= playerIndex then
-      local trafficCar = ac.getCar(i)
-      if trafficCar and trafficCar.isConnected then
-        local distance = player.position:distance(trafficCar.position)
-        local tState = trafficStates[i]
+  if requireHeadlights and not headlightsOn(player) then
+    -- Фары выключены: очки не начисляем, подсказываем раз в 5 секунд
+    if lightsWarningTimeout <= 0 then
+      addMessage("Включите фары!", -1)
+      lightsWarningTimeout = 5
+    end
+  else
+    for i = 1, sim.carsCount - 1 do
+      if i ~= playerIndex then
+        local trafficCar = ac.getCar(i)
+        if trafficCar and trafficCar.isConnected then
+          local distance = player.position:distance(trafficCar.position)
+          local tState = trafficStates[i]
 
-        if not tState then
-          trafficStates[i] = { counted = false }
-          tState = trafficStates[i]
-        end
-
-        -- Сближение ближе 4,5 м засчитывается один раз, перезарядка на расстоянии 6 м
-        if distance < 4.5 and not tState.counted then
-          local pointsEarned = math.floor(speedKmh * 0.15 * comboMeter)
-          totalScore = totalScore + pointsEarned
-
-          comboProgress = comboProgress + 1
-          comboMeter = math.floor(comboProgress)
-          if comboMeter > highestCombo then
-            highestCombo = comboMeter
+          if not tState then
+            trafficStates[i] = { counted = false }
+            tState = trafficStates[i]
           end
 
-          addMessage("Обгон!", 1)
-          tState.counted = true
-        elseif distance >= 6.0 then
-          tState.counted = false
+          -- Сближение ближе 4,5 м засчитывается один раз, перезарядка на расстоянии 6 м
+          if distance < 4.5 and not tState.counted then
+            local pointsEarned = math.floor(speedKmh * 0.15 * comboMeter)
+            totalScore = totalScore + pointsEarned
+
+            comboProgress = comboProgress + 1
+            comboMeter = math.floor(comboProgress)
+            if comboMeter > highestCombo then
+              highestCombo = comboMeter
+            end
+
+            addMessage("Обгон!", 1)
+            tState.counted = true
+          elseif distance >= 6.0 then
+            tState.counted = false
+          end
         end
       end
     end
@@ -126,7 +151,7 @@ else
   if dangerouslySlowTimer > 2.5 then
     if totalScore > highestScore then
       highestScore = math.floor(totalScore)
-      ac.sendChatMessage("Saved run: " .. math.floor(totalScore) .. " points.")
+      ac.sendChatMessage("Заезд сохранён: " .. math.floor(totalScore) .. " очков.")
     end
     if totalScore > 0 then
       lastScore = math.floor(totalScore)
@@ -137,7 +162,7 @@ else
     comboProgress = 1
   else
     if dangerouslySlowTimer == 0 then
-      addMessage("Speed up!", -1)
+      addMessage("Прибавь скорость!", -1)
     end
   end
   dangerouslySlowTimer = dangerouslySlowTimer + dt
@@ -206,6 +231,7 @@ speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, ui
 
 local colorDark = rgbm(0.4, 0.4, 0.4, 1)
 local colorGrey = rgbm(0.7, 0.7, 0.7, 1)
+local colorOrange = rgbm(1, 0.5, 0.1, 1)
 -- Зелёная шкала на нужной скорости, красная ниже порога
 local colorAccent = rgbm.new(hsv(120 * speedRelative, 1, 1):rgb(), 1)
 local colorCombo = rgbm.new(hsv(comboColor, math.saturate(comboMeter / 10), 1):rgb(), math.saturate(comboMeter / 4))
@@ -223,7 +249,7 @@ end
 
 -- Панель прижимается к выбранной стороне экрана независимо от разрешения
 local panelWidth = 260
-local panelHeight = 420
+local panelHeight = 460
 local origin
 if uiSide == "left" then
   origin = vec2(uiOffsetX, uiOffsetY)
@@ -234,15 +260,20 @@ end
 ui.beginTransparentWindow("trafficScore", origin, vec2(panelWidth, panelHeight))
 ui.beginOutline()
 
+-- Название плагина — отображается постоянно
 ui.pushFont(ui.Font.Title)
-ui.offsetCursorY(20)
-ui.text(math.floor(totalScore) .. " pts")
+ui.textColored(pluginName, colorOrange)
+ui.popFont()
+
+ui.pushFont(ui.Font.Title)
+ui.offsetCursorY(10)
+ui.text(math.floor(totalScore) .. " очков")
 ui.sameLine(0, 20)
 ui.textColored(math.floor(comboMeter) .. "x", colorCombo)
 
 ui.pushFont(ui.Font.Main)
-ui.text("HighScore: " .. highestScore .. " pts")
-ui.text("Last Run: " .. lastScore .. " pts")
+ui.text("Рекорд: " .. highestScore .. " очков")
+ui.text("Последний заезд: " .. lastScore .. " очков")
 ui.popFont()
 ui.endOutline(rgbm(0, 0, 0, 0.3))
 
