@@ -2,7 +2,11 @@
 -- Зарабатывайте очки и создавайте комбо, совершая близкие обгоны и скоростные перестроения в потоке.
 
 -- Конфигурация события:
-local requiredSpeed = 80 -- Минимальная скорость в км/ч для начисления очков
+local requiredSpeed = 60 -- Минимальная скорость в км/ч для начисления очков
+
+-- Положение панели: отступы от правого и верхнего края экрана (можно менять)
+local uiOffsetX = 20
+local uiOffsetY = 100
 
 -- Состояние события:
 local timePassed = 0
@@ -15,75 +19,81 @@ local highestScore = 0
 local lastScore = 0
 local dangerouslySlowTimer = 0
 local wheelsWarningTimeout = 0
+local crashCooldown = 0
 
 -- Таблица отслеживания обгона для автомобилей
 local trafficStates = {}
 
 -- Определяем индекс игрока: если в CSP есть поле playerIndex — используем его, иначе 0
 local function getPlayerIndex(sim)
-  local ok, result = pcall(function() return sim.playerIndex end)
-  if ok and result ~= nil then return result end
-  return 0
+local ok, result = pcall(function() return sim.playerIndex end)
+if ok and result ~= nil then return result end
+return 0
 end
 
 function script.update(dt)
-  if timePassed == 0 then
-    addMessage("Let's go!", 0)
-  end
+if timePassed == 0 then
+  addMessage("Let's go!", 0)
+end
 
-  local sim = ac.getSimState()
-  if not sim then return end
+local sim = ac.getSimState()
+if not sim then return end
 
-  local player = ac.getCar(getPlayerIndex(sim))
-  if not player then return end
-  timePassed = timePassed + dt
+local playerIndex = getPlayerIndex(sim)
+local player = ac.getCar(playerIndex)
+if not player then return end
+timePassed = timePassed + dt
 
-  -- Обработка затухания комбо с течением времени, если обгонов не происходит
-  if comboProgress > 1 then
-    comboProgress = math.max(1, comboProgress - dt * 0.4)
-    comboMeter = math.floor(comboProgress)
-  end
+-- Затухание комбо, если обгонов не происходит
+if comboProgress > 1 then
+  comboProgress = math.max(1, comboProgress - dt * 0.4)
+  comboMeter = math.floor(comboProgress)
+end
 
-  while sim.carsCount > #trafficStates do
-    trafficStates[#trafficStates + 1] = { counted = false }
-  end
+while sim.carsCount > #trafficStates do
+  trafficStates[#trafficStates + 1] = { counted = false }
+end
 
-  -- Проверить, не врезался ли игрок в транспорт или ограждения
-  -- (срабатывает только при движении со скоростью более 5 км/ч, чтобы избежать рывков)
-  if player.collidedWith ~= 0 and player.speedKmh > 5 then
-    if totalScore > 0 then
-      lastScore = math.floor(totalScore)
-      if lastScore > highestScore then
-        highestScore = lastScore
-        ac.sendChatMessage("Crashed! Потерян личный рекорд в " .. highestScore .. " очков.")
-      end
+if crashCooldown > 0 then
+  crashCooldown = crashCooldown - dt
+end
+
+-- Столкновение: в CSP collidedWith равен -1, когда столкновения НЕТ.
+-- Проверяем только настоящие столкновения, с защитой от повторов в течение 3 секунд.
+if crashCooldown <= 0 and player.collidedWith ~= -1 and player.speedKmh > 5 then
+  crashCooldown = 3
+  if totalScore > 0 then
+    lastScore = math.floor(totalScore)
+    if lastScore > highestScore then
+      highestScore = lastScore
+      ac.sendChatMessage("Crashed! Потерян личный рекорд в " .. highestScore .. " очков.")
     end
-    addMessage("Сбой!", -1)
-    totalScore = 0
-    comboMeter = 1
-    comboProgress = 1
-    return
   end
+  addMessage("Сбой!", -1)
+  totalScore = 0
+  comboMeter = 1
+  comboProgress = 1
+  return
+end
 
-  -- Проверка предупреждения о колесах
-  if wheelsWarningTimeout > 0 then
-    wheelsWarningTimeout = wheelsWarningTimeout - dt
-  elseif player.wheelsOutside > 0 then
-    addMessage("Car is outside", -1)
-    wheelsWarningTimeout = 60
-  end
+-- Предупреждение о выезде колес за пределы трассы
+if wheelsWarningTimeout > 0 then
+  wheelsWarningTimeout = wheelsWarningTimeout - dt
+elseif player.wheelsOutside > 0 then
+  addMessage("Car is outside", -1)
+  wheelsWarningTimeout = 60
+end
 
-  local speedKmh = player.speedKmh
+local speedKmh = player.speedKmh
 
-  -- Проверка скорости и логика обгона / опасного сближения
-  if speedKmh >= requiredSpeed then
-    dangerouslySlowTimer = 0
+-- Логика обгона и опасного сближения
+if speedKmh >= requiredSpeed then
+  dangerouslySlowTimer = 0
 
-    -- Перебираем все активные автомобили в сеансе сервера
-    for i = 1, sim.carsCount - 1 do
+  for i = 1, sim.carsCount - 1 do
+    if i ~= playerIndex then
       local trafficCar = ac.getCar(i)
-      -- Убедимся, что не проверяем самого игрока
-      if trafficCar and trafficCar.isConnected and i ~= getPlayerIndex(sim) then
+      if trafficCar and trafficCar.isConnected then
         local distance = player.position:distance(trafficCar.position)
         local tState = trafficStates[i]
 
@@ -92,7 +102,7 @@ function script.update(dt)
           tState = trafficStates[i]
         end
 
-        -- Пороговое значение для опасного сближения / обгона (в пределах 4,5 метров)
+        -- Сближение ближе 4,5 м засчитывается один раз, перезарядка на расстоянии 6 м
         if distance < 4.5 and not tState.counted then
           local pointsEarned = math.floor(speedKmh * 0.15 * comboMeter)
           totalScore = totalScore + pointsEarned
@@ -110,26 +120,27 @@ function script.update(dt)
         end
       end
     end
-  else
-    if dangerouslySlowTimer > 2.5 then
-      if totalScore > highestScore then
-        highestScore = math.floor(totalScore)
-        ac.sendChatMessage("Saved run: " .. math.floor(totalScore) .. " points.")
-      end
-      if totalScore > 0 then
-        lastScore = math.floor(totalScore)
-      end
-
-      totalScore = 0
-      comboMeter = 1
-      comboProgress = 1
-    else
-      if dangerouslySlowTimer == 0 then
-        addMessage("Speed up!", -1)
-      end
-    end
-    dangerouslySlowTimer = dangerouslySlowTimer + dt
   end
+else
+  if dangerouslySlowTimer > 2.5 then
+    if totalScore > highestScore then
+      highestScore = math.floor(totalScore)
+      ac.sendChatMessage("Saved run: " .. math.floor(totalScore) .. " points.")
+    end
+    if totalScore > 0 then
+      lastScore = math.floor(totalScore)
+    end
+
+    totalScore = 0
+    comboMeter = 1
+    comboProgress = 1
+  else
+    if dangerouslySlowTimer == 0 then
+      addMessage("Speed up!", -1)
+    end
+  end
+  dangerouslySlowTimer = dangerouslySlowTimer + dt
+end
 end
 
 -- UI и система обмена сообщениями
@@ -138,117 +149,121 @@ local glitter = {}
 local glitterCount = 0
 
 function addMessage(text, mood)
-  for i = math.min(#messages + 1, 4), 2, -1 do
-    messages[i] = messages[i - 1]
-    messages[i].targetPos = i
+for i = math.min(#messages + 1, 4), 2, -1 do
+  messages[i] = messages[i - 1]
+  messages[i].targetPos = i
+end
+messages[1] = {text = text, age = 0, targetPos = 1, currentPos = 1, mood = mood}
+if mood == 1 then
+  for i = 1, 40 do
+    local dir = vec2(math.random() - 0.5, math.random() - 0.5)
+    glitterCount = glitterCount + 1
+    glitter[glitterCount] = {
+      color = rgbm.new(hsv(math.random() * 360, 1, 1):rgb(), 1),
+      pos = vec2(80, 140) + dir * vec2(40, 20),
+      velocity = dir:normalize():scale(0.2 + math.random()),
+      life = 0.5 + 0.5 * math.random()
+    }
   end
-  messages[1] = {text = text, age = 0, targetPos = 1, currentPos = 1, mood = mood}
-  if mood == 1 then
-    for i = 1, 40 do
-      local dir = vec2(math.random() - 0.5, math.random() - 0.5)
-      glitterCount = glitterCount + 1
-      glitter[glitterCount] = {
-        color = rgbm.new(hsv(math.random() * 360, 1, 1):rgb(), 1),
-        pos = vec2(80, 140) + dir * vec2(40, 20),
-        velocity = dir:normalize():scale(0.2 + math.random()),
-        life = 0.5 + 0.5 * math.random()
-      }
-    end
-  end
+end
 end
 
 local function updateMessages(dt)
-  comboColor = comboColor + dt * 10 * comboMeter
-  if comboColor > 360 then comboColor = comboColor - 360 end
-  for i = 1, #messages do
-    local m = messages[i]
-    m.age = m.age + dt
-    m.currentPos = math.applyLag(m.currentPos, m.targetPos, 0.8, dt)
+comboColor = comboColor + dt * 10 * comboMeter
+if comboColor > 360 then comboColor = comboColor - 360 end
+for i = 1, #messages do
+  local m = messages[i]
+  m.age = m.age + dt
+  m.currentPos = math.applyLag(m.currentPos, m.targetPos, 0.8, dt)
+end
+for i = glitterCount, 1, -1 do
+  local g = glitter[i]
+  g.pos = g.pos + g.velocity
+  g.velocity.y = g.velocity.y + 0.02
+  g.life = g.life - dt
+  g.color.mult = math.saturate(g.life * 4)
+  if g.life < 0 then
+    if i < glitterCount then glitter[i] = glitter[glitterCount] end
+    glitterCount = glitterCount - 1
   end
-  for i = glitterCount, 1, -1 do
-    local g = glitter[i]
-    g.pos = g.pos + g.velocity
-    g.velocity.y = g.velocity.y + 0.02
-    g.life = g.life - dt
-    g.color.mult = math.saturate(g.life * 4)
-    if g.life < 0 then
-      if i < glitterCount then glitter[i] = glitter[glitterCount] end
-      glitterCount = glitterCount - 1
-    end
-  end
+end
 end
 
 local speedWarning = 0
 
 function script.drawUI()
-  local uiState = ac.getUiState()
-  updateMessages(uiState.dt)
+local uiState = ac.getUiState()
+updateMessages(uiState.dt)
 
-  local speedVal = 0
-  local pCar = ac.getCar(0)
-  if pCar then speedVal = pCar.speedKmh end
+local speedVal = 0
+local pCar = ac.getCar(getPlayerIndex(ac.getSimState()))
+if pCar then speedVal = pCar.speedKmh end
 
-  local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
-  speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, uiState.dt)
+local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
+speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, uiState.dt)
 
-  local colorDark = rgbm(0.4, 0.4, 0.4, 1)
-  local colorGrey = rgbm(0.7, 0.7, 0.7, 1)
-  local colorAccent = rgbm.new(hsv(speedRelative * 120, 1, 1):rgb(), 1)
-  local colorCombo = rgbm.new(hsv(comboColor, math.saturate(comboMeter / 10), 1):rgb(), math.saturate(comboMeter / 4))
+local colorDark = rgbm(0.4, 0.4, 0.4, 1)
+local colorGrey = rgbm(0.7, 0.7, 0.7, 1)
+-- Зелёная шкала на нужной скорости, красная ниже порога
+local colorAccent = rgbm.new(hsv(120 * speedRelative, 1, 1):rgb(), 1)
+local colorCombo = rgbm.new(hsv(comboColor, math.saturate(comboMeter / 10), 1):rgb(), math.saturate(comboMeter / 4))
 
-  local function speedMeter(ref)
-    ui.drawRectFilled(ref + vec2(0, -4), ref + vec2(180, 5), colorDark, 1)
-    ui.drawLine(ref + vec2(0, -4), ref + vec2(0, 4), colorGrey, 1)
-    ui.drawLine(ref + vec2(requiredSpeed, -4), ref + vec2(requiredSpeed, 4), colorGrey, 1)
+local function speedMeter(ref)
+  ui.drawRectFilled(ref + vec2(0, -4), ref + vec2(180, 5), colorDark, 1)
+  ui.drawLine(ref + vec2(0, -4), ref + vec2(0, 4), colorGrey, 1)
+  ui.drawLine(ref + vec2(requiredSpeed, -4), ref + vec2(requiredSpeed, 4), colorGrey, 1)
 
-    local speed = math.min(speedVal, 180)
-    if speed > 1 then
-      ui.drawLine(ref + vec2(0, 0), ref + vec2(speed, 0), colorAccent, 4)
-    end
+  local speed = math.min(speedVal, 180)
+  if speed > 1 then
+    ui.drawLine(ref + vec2(0, 0), ref + vec2(speed, 0), colorAccent, 4)
   end
+end
 
-  ui.beginTransparentWindow("trafficScore", vec2(1700, 100), vec2(1900, 380))
-  ui.beginOutline()
+-- Панель всегда прижата к правому краю экрана независимо от разрешения
+local panelWidth = 260
+local panelHeight = 420
+local origin = vec2(ui.windowWidth() - panelWidth - uiOffsetX, uiOffsetY)
 
-  ui.pushFont(ui.Font.Title)
-  ui.offsetCursorY(20)
-  ui.text(math.floor(totalScore) .. " pts")
-  ui.sameLine(0, 20)
-  ui.textColored(math.floor(comboMeter) .. "x", colorCombo)
+ui.beginTransparentWindow("trafficScore", origin, vec2(panelWidth, panelHeight))
+ui.beginOutline()
 
-  ui.pushFont(ui.Font.Main)
-  ui.text("HighScore: " .. highestScore .. " pts")
-  ui.text("Last Run: " .. lastScore .. " pts")
-  ui.popFont()
-  ui.endOutline(rgbm(0, 0, 0, 0.3))
+ui.pushFont(ui.Font.Title)
+ui.offsetCursorY(20)
+ui.text(math.floor(totalScore) .. " pts")
+ui.sameLine(0, 20)
+ui.textColored(math.floor(comboMeter) .. "x", colorCombo)
 
-  ui.pushFont(ui.Font.Main)
-  local startPos = ui.getCursor()
-  for i = 1, #messages do
-    local m = messages[i]
-    local f = math.saturate(4 - m.currentPos) * math.saturate(8 - m.age)
-    ui.setCursor(startPos + vec2(20 * 0.5 + math.saturate(1 - m.age * 10) ^ 2 * 50, (m.currentPos - 1) * 15))
-    ui.text(
-      m.text,
-      m.mood == 1 and rgbm(0, 1, 0, f) or m.mood == -1 and rgbm(1, 0, 0, f) or rgbm(1, 1, 1, f)
-    )
+ui.pushFont(ui.Font.Main)
+ui.text("HighScore: " .. highestScore .. " pts")
+ui.text("Last Run: " .. lastScore .. " pts")
+ui.popFont()
+ui.endOutline(rgbm(0, 0, 0, 0.3))
+
+ui.pushFont(ui.Font.Main)
+local startPos = ui.getCursor()
+for i = 1, #messages do
+  local m = messages[i]
+  local f = math.saturate(4 - m.currentPos) * math.saturate(8 - m.age)
+  ui.setCursor(startPos + vec2(10 + math.saturate(1 - m.age * 10) ^ 2 * 50, (m.currentPos - 1) * 15))
+  ui.text(
+    m.text,
+    m.mood == 1 and rgbm(0, 1, 0, f) or m.mood == -1 and rgbm(1, 0, 0, f) or rgbm(1, 1, 1, f)
+  )
+end
+for i = 1, glitterCount do
+  local g = glitter[i]
+  if g ~= nil then
+    ui.drawLine(g.pos, g.pos + g.velocity * 4, g.color, 2)
   end
-  for i = 1, glitterCount do
-    local g = glitter[i]
-    if g ~= nil then
-      ui.drawLine(g.pos, g.pos + g.velocity * 4, g.color, 2)
-    end
-  end
-  ui.popFont()
+end
+ui.popFont()
 
-  ui.setCursor(startPos + vec2(0, 4 * 30))
-  ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
-  ui.setCursorY(0)
-  ui.pushFont(ui.Font.Main)
-  ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
-  speedMeter(ui.getCursor() + vec2(-9 * 0.5, 4 * 0.2))
-  ui.popFont()
-  ui.popStyleVar()
+-- Полоска скорости видна всегда: красная ниже порога, зелёная выше
+ui.setCursor(startPos + vec2(0, 4 * 30))
+ui.pushFont(ui.Font.Main)
+ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
+speedMeter(ui.getCursor() + vec2(-5, 4))
+ui.popFont()
 
-  ui.endTransparentWindow()
+ui.endTransparentWindow()
 end
