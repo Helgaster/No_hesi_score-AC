@@ -2,9 +2,10 @@
 -- Зарабатывайте очки и создавайте комбо, совершая близкие обгоны и скоростные перестроения в потоке.
 
 -- Конфигурация события:
-local requiredSpeed = 60 -- Минимальная скорость в км/ч для начисления очков
+local requiredSpeed = 80 -- Минимальная скорость в км/ч для начисления очков
 
--- Положение панели: отступы от правого и верхнего края экрана (можно менять)
+-- Положение панели: сторона экрана и отступы (можно менять)
+local uiSide = "left"   -- "left" или "right"
 local uiOffsetX = 20
 local uiOffsetY = 100
 
@@ -200,6 +201,7 @@ local pCar = ac.getCar(getPlayerIndex(ac.getSimState()))
 if pCar then speedVal = pCar.speedKmh end
 
 local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
+-- Предупреждение плавно появляется ниже порога и исчезает, когда скорость достигнута
 speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, uiState.dt)
 
 local colorDark = rgbm(0.4, 0.4, 0.4, 1)
@@ -219,10 +221,15 @@ local function speedMeter(ref)
   end
 end
 
--- Панель всегда прижата к правому краю экрана независимо от разрешения
+-- Панель прижимается к выбранной стороне экрана независимо от разрешения
 local panelWidth = 260
 local panelHeight = 420
-local origin = vec2(ui.windowWidth() - panelWidth - uiOffsetX, uiOffsetY)
+local origin
+if uiSide == "left" then
+  origin = vec2(uiOffsetX, uiOffsetY)
+else
+  origin = vec2(ui.windowWidth() - panelWidth - uiOffsetX, uiOffsetY)
+end
 
 ui.beginTransparentWindow("trafficScore", origin, vec2(panelWidth, panelHeight))
 ui.beginOutline()
@@ -258,12 +265,15 @@ for i = 1, glitterCount do
 end
 ui.popFont()
 
--- Полоска скорости видна всегда: красная ниже порога, зелёная выше
+-- Полоска скорости: видна ниже порога, плавно тает при его достижении
 ui.setCursor(startPos + vec2(0, 4 * 30))
+ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
+ui.setCursorY(0)
 ui.pushFont(ui.Font.Main)
 ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
 speedMeter(ui.getCursor() + vec2(-5, 4))
 ui.popFont()
+ui.popStyleVar()
 
 ui.endTransparentWindow()
 end
