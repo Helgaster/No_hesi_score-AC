@@ -1,4 +1,4 @@
--- NDC Soccer — скрипт для обгона и резкого старта в стиле No-Hesi (многопользовательская игра / AssettoServer)
+-- NDC Score — скрипт для обгона и резкого старта в стиле No-Hesi (многопользовательская игра / AssettoServer)
 -- Очки и комбо за близкие обгоны: скорость выше 80 км/ч и включённые фары.
 
 -- Конфигурация события:
@@ -11,7 +11,7 @@ local uiOffsetX = 20
 local uiOffsetY = 100
 
 -- Название плагина (отображается на панели постоянно)
-local pluginName = "NDC Soccer"
+local pluginName = "NDC Score"
 
 -- Состояние события:
 local timePassed = 0
@@ -37,13 +37,26 @@ if ok and result ~= nil then return result end
 return 0
 end
 
--- Проверка фар с запасным вариантом для разных версий CSP
+-- Проверка фар. Важно: в Lua число 0 считается «истиной», а в CSP
+-- состояние света может приходить битовой маской, где 0 = выключено.
+-- Поэтому bool проверяем как bool, а число — на неравенство нулю.
 local function headlightsOn(car)
 local ok, v = pcall(function() return car.lightsOn end)
-if ok and v ~= nil then return v and true or false end
+if ok and v ~= nil then
+  if type(v) == "boolean" then return v end
+  if type(v) == "number" then return v ~= 0 end
+end
 local ok2, v2 = pcall(function() return car.headlightsOn end)
-if ok2 and v2 ~= nil then return v2 and true or false end
-return true -- не удалось определить — не блокируем очки
+if ok2 and v2 ~= nil then
+  if type(v2) == "boolean" then return v2 end
+  if type(v2) == "number" then return v2 ~= 0 end
+end
+local ok3, v3 = pcall(function() return car.lightsActive end)
+if ok3 and v3 ~= nil then
+  if type(v3) == "boolean" then return v3 end
+  if type(v3) == "number" then return v3 ~= 0 end
+end
+return true -- определить не удалось — не блокируем очки
 end
 
 function script.update(dt)
@@ -221,9 +234,15 @@ function script.drawUI()
 local uiState = ac.getUiState()
 updateMessages(uiState.dt)
 
+local sim = ac.getSimState()
+local playerIndex = getPlayerIndex(sim)
+local pCar = ac.getCar(playerIndex)
 local speedVal = 0
-local pCar = ac.getCar(getPlayerIndex(ac.getSimState()))
-if pCar then speedVal = pCar.speedKmh end
+local lightsState = false
+if pCar then
+  speedVal = pCar.speedKmh
+  lightsState = headlightsOn(pCar)
+end
 
 local speedRelative = math.saturate(math.floor(speedVal) / requiredSpeed)
 -- Предупреждение плавно появляется ниже порога и исчезает, когда скорость достигнута
@@ -232,6 +251,9 @@ speedWarning = math.applyLag(speedWarning, speedRelative < 1 and 1 or 0, 0.5, ui
 local colorDark = rgbm(0.4, 0.4, 0.4, 1)
 local colorGrey = rgbm(0.7, 0.7, 0.7, 1)
 local colorOrange = rgbm(1, 0.5, 0.1, 1)
+local colorBlue = rgbm(0.3, 0.55, 1, 1)
+local colorGreen = rgbm(0.2, 0.9, 0.3, 1)
+local colorRed = rgbm(1, 0.3, 0.3, 1)
 -- Зелёная шкала на нужной скорости, красная ниже порога
 local colorAccent = rgbm.new(hsv(120 * speedRelative, 1, 1):rgb(), 1)
 local colorCombo = rgbm.new(hsv(comboColor, math.saturate(comboMeter / 10), 1):rgb(), math.saturate(comboMeter / 4))
@@ -260,9 +282,9 @@ end
 ui.beginTransparentWindow("trafficScore", origin, vec2(panelWidth, panelHeight))
 ui.beginOutline()
 
--- Название плагина — отображается постоянно
+-- Название плагина — всегда наверху, синим цветом
 ui.pushFont(ui.Font.Title)
-ui.textColored(pluginName, colorOrange)
+ui.textColored(pluginName, colorBlue)
 ui.popFont()
 
 ui.pushFont(ui.Font.Title)
@@ -296,15 +318,16 @@ for i = 1, glitterCount do
 end
 ui.popFont()
 
--- Полоска скорости: видна ниже порога, плавно тает при его достижении
-ui.setCursor(startPos + vec2(0, 4 * 30))
-ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
-ui.setCursorY(0)
+-- Блок скорости: закреплён ВНИЗУ панели, название плагина сверху не перекрывает
 ui.pushFont(ui.Font.Main)
+ui.setCursor(vec2(10, panelHeight - 110))
+ui.textColored("Фары: " .. (lightsState and "вкл" or "выкл"), lightsState and colorGreen or colorRed)
+ui.setCursor(vec2(10, panelHeight - 80))
+ui.pushStyleVar(ui.StyleVar.Alpha, speedWarning)
 ui.textColored("Поддерживайте скорость выше " .. requiredSpeed .. " км/ч:", colorAccent)
 speedMeter(ui.getCursor() + vec2(-5, 4))
-ui.popFont()
 ui.popStyleVar()
+ui.popFont()
 
 ui.endTransparentWindow()
 end
